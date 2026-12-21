@@ -78,7 +78,7 @@
 <script>
 const HOME = { lat: 45.113611, lon: 7.778056, altM: 221, az: 310 };
 const TRN  = { lat: 45.2008, lon: 7.6496 };
-const CACHE_KEY = "trn_spotter_cache_v1";
+const CACHE_KEY = "trn_spotter_cache_v2";
 const CACHE_TTL_MS = 60 * 1000;
 
 let soundOn = false;
@@ -135,6 +135,18 @@ function setError(msg) {
   document.getElementById("submeta").textContent = msg;
 }
 
+async function fetchJsonWithTimeout(url, ms = 6000) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), ms);
+  try {
+    const r = await fetch(url, { cache: "no-store", signal: ctrl.signal });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return await r.json();
+  } finally {
+    clearTimeout(t);
+  }
+}
+
 async function loadFlights(force = false) {
   const fov = Number(document.getElementById("fovSelect").value);
   const now = Date.now();
@@ -148,148 +160,41 @@ async function loadFlights(force = false) {
   }
 
   if (!raw) {
-    try {
-      const url = `https://api.adsb.lol/v2/lat/${TRN.lat}/lon/${TRN.lon}/dist/25`;
-      const r = await fetch(url, { cache: "no-store" });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const json = await r.json();
-      raw = { ts: now, ac: Array.isArray(json.ac) ? json.ac : [] };
-      try { localStorage.setItem(CACHE_KEY, JSON.stringify(raw)); } catch {}
-    } catch (err) {
-      setError(`Fetch fallito: ${err.message || err}`);
+    const targetUrl = `https://api.adsb.lol/v2/lat/${TRN.lat}/lon/${TRN.lon}/dist/25`;
+    const endpoints = [
+      { label: "diretto", url: targetUrl },
+      { label: "corsproxy", url: `https://corsproxy.io/?${encodeURIComponent(targetUrl)}` }, { label: "allorigins", url: `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}` }
+    ];
+
+    let json = null;
+    let sourceUsed = "";
+    let lastErr = null;
+
+    for (const ep of endpoints) {
+      try {
+        json = await fetchJsonWithTimeout(ep.url);
+        sourceUsed = ep.label;
+        break;
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+
+    if (!json) {
+      setError(`Fetch fallito (${lastErr?.message || lastErr || "rete"})`);
       drawRadar([], fov);
       return;
     }
+
+    raw = { ts: now, src: sourceUsed, ac: Array.isArray(json.ac) ? json.ac : [] };
+    try { localStorage.setItem(CACHE_KEY, JSON.stringify(raw)); } catch {}
   }
 
   const ageSec = Math.max(0, Math.round((now - raw.ts) / 1000));
-  document.getElementById("cacheInfo").textContent = `cache ${ageSec}s · tot ${raw.ac.length}`;
-
-  const flights = raw.ac
-    .filter(ac => typeof ac.lat === "number" && typeof ac.lon === "number" && typeof ac.alt_baro === "number")
-    .filter(ac => includeHighAlt || ac.alt_baro <= 12000)
-    .map(ac => {
-      const distKm = haversineKm(HOME.lat, HOME.lon, ac.lat, ac.lon);
-      const bearing = bearingDeg(HOME.lat, HOME.lon, ac.lat, ac.lon);
-      const altM = ac.alt_baro * 0.3048;
-      const elev = toDeg(Math.atan2(altM - HOME.altM, Math.max(distKm * 1000, 1)));
-      const inCone = angleDiff(bearing, HOME.az) <= fov;
-      const vrate = ac.baro_rate || 0;
-      const cpaSec = estimateCpaSec(ac.lat, ac.lon, ac.gs, ac.track);
-      return {
-        flight: (ac.flight || ac.hex || "N/A").trim(),
-        type: ac.t || "?",
-        distKm: +distKm.toFixed(1),
-        bearing: Math.round(bearing),
-        elev: +elev.toFixed(1),
-        altM: Math.round(altM),
-        inCone,
-        descending: vrate < -150,
-        cpaSec
-      };
-    })
-    .sort((a, b) => (b.inCone - a.inCone) || (b.descending - a.descending) || (a.distKm - b.distKm));
-
-  render(flights, fov, raw.ac.length);
-}
-
-function fmtEta(sec) {
-  if (sec == null) return "--";
-  if (sec < 10) return "ORA";
-  const m = Math.floor(sec / 60), s = sec % 60;
-  return m ? `${m}m ${s}s` : `${s}s`;
+  document.getElementById("cacheInfo").textContent = `cache ${ageSec}s · ${raw.src || "ok"} · tot ${raw.ac.length}`;  const flights = raw.ac .filter(ac => typeof ac.lat === "number" && typeof ac.lon === "number" && typeof ac.alt_baro === "number") .filter(ac => includeHighAlt \vert{}\vert{} ac.alt_baro <= 12000) .map(ac => { const distKm = haversineKm(HOME.lat, HOME.lon, ac.lat, ac.lon); const bearing = bearingDeg(HOME.lat, HOME.lon, ac.lat, ac.lon); const altM = ac.alt_baro * 0.3048; const elev = toDeg(Math.atan2(altM - HOME.altM, Math.max(distKm * 1000, 1))); const inCone = angleDiff(bearing, HOME.az) <= fov; const vrate = ac.baro_rate \vert{}\vert{} 0; const cpaSec = estimateCpaSec(ac.lat, ac.lon, ac.gs, ac.track); return { flight: (ac.flight \vert{}\vert{} ac.hex \vert{}\vert{} "N/A").trim(), type: ac.t \vert{}\vert{} "?", distKm: +distKm.toFixed(1), bearing: Math.round(bearing), elev: +elev.toFixed(1), altM: Math.round(altM), inCone, descending: vrate < -150, cpaSec }; }) .sort((a, b) => (b.inCone - a.inCone) \vert{}\vert{} (b.descending - a.descending) \vert{}\vert{} (a.distKm - b.distKm));  render(flights, fov, raw.ac.length); }  function fmtEta(sec) { if (sec == null) return "--"; if (sec < 10) return "ORA"; const m = Math.floor(sec / 60), s = sec \% 60; return m ? `${m}m ${s}s` : `${s}s`;
 }
 
 function render(flights, fov, totalRaw) {
   const top = flights[0];
   const badge = document.getElementById("badge");
-  document.getElementById("listTitle").textContent = `Voli filtrati: ${flights.length} / ${totalRaw} in area`;
-
-  if (top) {
-    document.getElementById("callsign").textContent = top.flight;
-    document.getElementById("submeta").textContent = `${top.type} · ${top.bearing}° · ${top.inCone ? "Nel cono del balcone" : "Fuori cono"}`;
-    document.getElementById("eta").textContent = fmtEta(top.cpaSec);
-    document.getElementById("dist").textContent = `${top.distKm} km`;
-    document.getElementById("elev").textContent = `${top.elev}°`;
-    document.getElementById("alt").textContent = `${top.altM} m`;
-    badge.textContent = top.inCone ? "GUARDA FUORI" : "IN AREA";
-    badge.className = top.inCone ? "badge" : "badge wait";
-
-    if (top.inCone && !alertedFlights.has(top.flight)) {
-      alertedFlights.add(top.flight);
-      beep();
-    }
-  } else {
-    document.getElementById("callsign").textContent = "---";
-    document.getElementById("submeta").textContent = totalRaw > 0
-      ? `Nessun volo sotto 12.000 ft (${totalRaw} in quota). Tocca "Alta quota: ON".`
-      : "Nessun traffico rilevato nel raggio di ~46 km.";
-    badge.textContent = "NESSUN VOLO";
-    badge.className = "badge wait";
-  }
-
-  document.getElementById("list").innerHTML = flights.slice(0, 8).map(f => `
-    <div class="row ${f.inCone ? "cone" : ""}">
-      <div><strong>${f.flight}</strong> <span class="muted">(${f.type})</span></div>
-      <div class="muted">${fmtEta(f.cpaSec)} · ${f.distKm} km · ${f.bearing}° · ${f.altM} m</div>
-    </div>
-  `).join("") || `<div class="muted" style="margin-top:8px;">Lista vuota.</div>`;
-
-  drawRadar(flights, fov);
-}
-
-function drawRadar(flights, fov) {
-  const c = document.getElementById("radar"), ctx = c.getContext("2d");
-  const cx = c.width / 2, cy = c.height / 2, R = 265;
-  ctx.clearRect(0, 0, c.width, c.height);
-
-  [1/3, 2/3, 1].forEach((f, i) => {
-    ctx.beginPath(); ctx.arc(cx, cy, R * f, 0, Math.PI * 2);
-    ctx.strokeStyle = "rgba(122,140,165,.2)"; ctx.stroke();
-    ctx.fillStyle = "#6c7f99"; ctx.font = "13px sans-serif";
-    ctx.fillText(`${(i + 1) * 10} km`, cx + 6, cy - R * f + 15);
-  });
-
-  const a1 = toRad(HOME.az - fov - 90), a2 = toRad(HOME.az + fov - 90);
-  ctx.beginPath(); ctx.moveTo(cx, cy); ctx.arc(cx, cy, R, a1, a2); ctx.closePath();
-  ctx.fillStyle = "rgba(0,229,160,.11)"; ctx.fill();
-  ctx.strokeStyle = "rgba(0,229,160,.55)"; ctx.lineWidth = 2; ctx.stroke();
-
-  ctx.beginPath(); ctx.arc(cx, cy, 5, 0, Math.PI * 2);
-  ctx.fillStyle = "#00e5a0"; ctx.fill();
-
-  flights.forEach(f => {
-    const d = Math.min(f.distKm, 30) / 30 * R;
-    const rad = toRad(f.bearing - 90);
-    const x = cx + Math.cos(rad) * d, y = cy + Math.sin(rad) * d;
-    ctx.beginPath(); ctx.arc(x, y, f.inCone ? 7 : 5, 0, Math.PI * 2);
-    ctx.fillStyle = f.inCone ? "#00e5a0" : "#ffb020"; ctx.fill();
-    ctx.fillStyle = "#e6eef8"; ctx.font = "bold 13px sans-serif";
-    ctx.fillText(f.flight, x + 10, y + 4);
-  });
-}
-
-document.getElementById("refreshBtn").onclick = () => loadFlights(true);
-document.getElementById("fovSelect").onchange = () => loadFlights(false);
-document.getElementById("highAltBtn").onclick = (e) => {
-  includeHighAlt = !includeHighAlt;
-  e.target.textContent = `Alta quota: ${includeHighAlt ? "ON" : "OFF"}`;
-  e.target.classList.toggle("active", includeHighAlt);
-  loadFlights(false);
-};
-document.getElementById("soundBtn").onclick = (e) => {
-  soundOn = !soundOn;
-  e.target.textContent = `Alert audio: ${soundOn ? "ON" : "OFF"}`;
-  e.target.classList.toggle("active", soundOn);
-  if (soundOn) beep();
-};
-
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) loadFlights(false);
-});
-
-loadFlights(false);
-setInterval(() => { if (!document.hidden) loadFlights(false); }, 30000);
-</script>
-</body>
-</html>
+  document.getElementById("listTitle").textContent = `Voli filtrati: ${flights.length} /
