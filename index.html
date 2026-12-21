@@ -10,7 +10,7 @@
 <style>
   :root {
     --bg: #070b12; --card: #0f1623; --border: #1e2a3f;
-    --accent: #00e5a0; --amber: #ffb020; --text: #e6eef8; --muted: #7a8ca5;
+    --accent: #00e5a0; --amber: #ffb020; --err: #ff5c77; --text: #e6eef8; --muted: #7a8ca5;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif; }
   body { background: var(--bg); color: var(--text); padding: 16px 16px 40px; max-width: 680px; margin: 0 auto; }
@@ -18,6 +18,7 @@
   .top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
   .badge { padding: 5px 10px; border-radius: 999px; font-size: 11px; font-weight: 800; letter-spacing: .06em; background: rgba(0,229,160,.14); color: var(--accent); border: 1px solid rgba(0,229,160,.35); }
   .badge.wait { background: rgba(255,176,32,.14); color: var(--amber); border-color: rgba(255,176,32,.35); }
+  .badge.err { background: rgba(255,92,119,.16); color: var(--err); border-color: rgba(255,92,119,.4); }
   .callsign { font-size: 44px; font-weight: 800; margin-top: 10px; letter-spacing: -0.02em; }
   .meta { color: var(--muted); font-size: 14px; margin-top: 2px; }
   .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 14px; }
@@ -25,7 +26,7 @@
   .stat .l { font-size: 10px; color: var(--muted); text-transform: uppercase; }
   .stat .v { font-size: 18px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
   canvas { width: 100%; aspect-ratio: 1 / 1; display: block; }
-  .controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
+  .controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
   button, select { background: #151f30; color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; font-size: 13px; }
   button.active { border-color: var(--accent); color: var(--accent); }
   .row { display: flex; justify-content: space-between; align-items: center; padding: 11px 12px; border-radius: 12px; border: 1px solid var(--border); margin-top: 8px; background: rgba(255,255,255,.02); }
@@ -50,6 +51,7 @@
     <div class="controls">
       <button id="refreshBtn">Aggiorna ora</button>
       <button id="soundBtn">Alert audio: OFF</button>
+      <button id="highAltBtn">Alta quota: OFF</button>
       <label class="muted">Cono:
         <select id="fovSelect">
           <option value="30">±30°</option>
@@ -69,7 +71,7 @@
   </div>
 
   <div class="card">
-    <div class="muted" style="text-transform:uppercase; letter-spacing:.06em;">Voli rilevati (raggio ~46 km)</div>
+    <div class="muted" id="listTitle" style="text-transform:uppercase; letter-spacing:.06em;">Voli rilevati (raggio ~46 km)</div>
     <div id="list"></div>
   </div>
 
@@ -77,9 +79,10 @@
 const HOME = { lat: 45.113611, lon: 7.778056, altM: 221, az: 310 };
 const TRN  = { lat: 45.2008, lon: 7.6496 };
 const CACHE_KEY = "trn_spotter_cache_v1";
-const CACHE_TTL_MS = 180 * 1000; // 3 min: resta sotto i 500 req/giorno senza key
+const CACHE_TTL_MS = 60 * 1000;
 
 let soundOn = false;
+let includeHighAlt = false;
 let alertedFlights = new Set();
 
 const toRad = d => d * Math.PI / 180;
@@ -103,7 +106,6 @@ function angleDiff(a, b) {
   return Math.abs(((a - b + 180) % 360 + 360) % 360 - 180);
 }
 
-// Stima tempo al Closest Point of Approach (CPA) in secondi
 function estimateCpaSec(lat, lon, gsKts, trackDeg) {
   if (!gsKts || gsKts < 20 || trackDeg == null) return null;
   const speedKms = (gsKts * 1.852) / 3600;
@@ -126,6 +128,13 @@ function beep() {
   } catch {}
 }
 
+function setError(msg) {
+  const badge = document.getElementById("badge");
+  badge.textContent = "ERRORE API";
+  badge.className = "badge err";
+  document.getElementById("submeta").textContent = msg;
+}
+
 async function loadFlights(force = false) {
   const fov = Number(document.getElementById("fovSelect").value);
   const now = Date.now();
@@ -139,18 +148,26 @@ async function loadFlights(force = false) {
   }
 
   if (!raw) {
-    const url = `https://api.adsb.lol/v2/lat/${TRN.lat}/lon/${TRN.lon}/dist/25`;
-    const r = await fetch(url);
-    const json = await r.json();
-    raw = { ts: now, ac: json.ac || [] };
-    localStorage.setItem(CACHE_KEY, JSON.stringify(raw));
+    try {
+      const url = `https://api.adsb.lol/v2/lat/${TRN.lat}/lon/${TRN.lon}/dist/25`;
+      const r = await fetch(url, { cache: "no-store" });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const json = await r.json();
+      raw = { ts: now, ac: Array.isArray(json.ac) ? json.ac : [] };
+      try { localStorage.setItem(CACHE_KEY, JSON.stringify(raw)); } catch {}
+    } catch (err) {
+      setError(`Fetch fallito: ${err.message || err}`);
+      drawRadar([], fov);
+      return;
+    }
   }
 
-  const ageSec = Math.round((now - raw.ts) / 1000);
-  document.getElementById("cacheInfo").textContent = `cache ${ageSec}s`;
+  const ageSec = Math.max(0, Math.round((now - raw.ts) / 1000));
+  document.getElementById("cacheInfo").textContent = `cache ${ageSec}s · tot ${raw.ac.length}`;
 
-  const flights = (raw.ac || [])
-    .filter(ac => typeof ac.lat === "number" && typeof ac.lon === "number" && typeof ac.alt_baro === "number" && ac.alt_baro <= 12000)
+  const flights = raw.ac
+    .filter(ac => typeof ac.lat === "number" && typeof ac.lon === "number" && typeof ac.alt_baro === "number")
+    .filter(ac => includeHighAlt || ac.alt_baro <= 12000)
     .map(ac => {
       const distKm = haversineKm(HOME.lat, HOME.lon, ac.lat, ac.lon);
       const bearing = bearingDeg(HOME.lat, HOME.lon, ac.lat, ac.lon);
@@ -173,7 +190,7 @@ async function loadFlights(force = false) {
     })
     .sort((a, b) => (b.inCone - a.inCone) || (b.descending - a.descending) || (a.distKm - b.distKm));
 
-  render(flights, fov);
+  render(flights, fov, raw.ac.length);
 }
 
 function fmtEta(sec) {
@@ -183,9 +200,11 @@ function fmtEta(sec) {
   return m ? `${m}m ${s}s` : `${s}s`;
 }
 
-function render(flights, fov) {
+function render(flights, fov, totalRaw) {
   const top = flights[0];
   const badge = document.getElementById("badge");
+  document.getElementById("listTitle").textContent = `Voli filtrati: ${flights.length} / ${totalRaw} in area`;
+
   if (top) {
     document.getElementById("callsign").textContent = top.flight;
     document.getElementById("submeta").textContent = `${top.type} · ${top.bearing}° · ${top.inCone ? "Nel cono del balcone" : "Fuori cono"}`;
@@ -193,7 +212,7 @@ function render(flights, fov) {
     document.getElementById("dist").textContent = `${top.distKm} km`;
     document.getElementById("elev").textContent = `${top.elev}°`;
     document.getElementById("alt").textContent = `${top.altM} m`;
-    badge.textContent = top.inCone ? "GUARDA FUORI" : "IN AVVICINAMENTO";
+    badge.textContent = top.inCone ? "GUARDA FUORI" : "IN AREA";
     badge.className = top.inCone ? "badge" : "badge wait";
 
     if (top.inCone && !alertedFlights.has(top.flight)) {
@@ -202,6 +221,9 @@ function render(flights, fov) {
     }
   } else {
     document.getElementById("callsign").textContent = "---";
+    document.getElementById("submeta").textContent = totalRaw > 0
+      ? `Nessun volo sotto 12.000 ft (${totalRaw} in quota). Tocca "Alta quota: ON".`
+      : "Nessun traffico rilevato nel raggio di ~46 km.";
     badge.textContent = "NESSUN VOLO";
     badge.className = "badge wait";
   }
@@ -209,9 +231,9 @@ function render(flights, fov) {
   document.getElementById("list").innerHTML = flights.slice(0, 8).map(f => `
     <div class="row ${f.inCone ? "cone" : ""}">
       <div><strong>${f.flight}</strong> <span class="muted">(${f.type})</span></div>
-      <div class="muted">${fmtEta(f.cpaSec)} · ${f.distKm} km · ${f.bearing}° · ${f.elev}°</div>
+      <div class="muted">${fmtEta(f.cpaSec)} · ${f.distKm} km · ${f.bearing}° · ${f.altM} m</div>
     </div>
-  `).join("") || `<div class="muted" style="margin-top:8px;">Nessun traffico sotto 12.000 m.</div>`;
+  `).join("") || `<div class="muted" style="margin-top:8px;">Lista vuota.</div>`;
 
   drawRadar(flights, fov);
 }
@@ -249,6 +271,12 @@ function drawRadar(flights, fov) {
 
 document.getElementById("refreshBtn").onclick = () => loadFlights(true);
 document.getElementById("fovSelect").onchange = () => loadFlights(false);
+document.getElementById("highAltBtn").onclick = (e) => {
+  includeHighAlt = !includeHighAlt;
+  e.target.textContent = `Alta quota: ${includeHighAlt ? "ON" : "OFF"}`;
+  e.target.classList.toggle("active", includeHighAlt);
+  loadFlights(false);
+};
 document.getElementById("soundBtn").onclick = (e) => {
   soundOn = !soundOn;
   e.target.textContent = `Alert audio: ${soundOn ? "ON" : "OFF"}`;
