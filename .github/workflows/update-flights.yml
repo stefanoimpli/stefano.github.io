@@ -13,9 +13,57 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Fetch TRN traffic
+      - name: Fetch TRN traffic and routes
         run: |
-          curl -fsSL "https://api.adsb.lol/v2/lat/45.2008/lon/7.6496/dist/60" -o flights.json
+          python3 - <<'EOF'
+          import json, urllib.request
+
+          url = "https://api.adsb.lol/v2/lat/45.2008/lon/7.6496/dist/60"
+          req = urllib.request.Request(url, headers={"User-Agent": "TRN-Spotter/1.0"})
+          with urllib.request.urlopen(req, timeout=15) as r:
+              data = json.loads(r.read().decode("utf-8"))
+
+          ac_list = data.get("ac", [])
+          planes = []
+          for ac in ac_list:
+              cs = (ac.get("flight") or "").strip()
+              lat, lon = ac.get("lat"), ac.get("lon")
+              if cs and isinstance(lat, (int, float)) and isinstance(lon, (int, float)):
+                  planes.append({"callsign": cs, "lat": lat, "lng": lon})
+
+          routes_map = {}
+          if planes:
+              try:
+                  r_url = "https://api.adsb.lol/api/0/routeset"
+                  body = json.dumps({"planes": planes[:40]}).encode("utf-8")
+                  r_req = urllib.request.Request(
+                      r_url, data=body, method="POST",
+                      headers={"Content-Type": "application/json", "User-Agent": "TRN-Spotter/1.0"}
+                  )
+                  with urllib.request.urlopen(r_req, timeout=15) as rr:
+                      r_data = json.loads(rr.read().decode("utf-8"))
+                      if isinstance(r_data, list):
+                          for item in r_data:
+                              cs = (item.get("callsign") or "").strip()
+                              codes = item.get("airport_codes") or ""
+                              airports = item.get("_airports") or []
+                              if cs and (codes or len(airports) >= 2):
+                                  orig = airports[0].get("name", "") if len(airports) > 0 else ""
+                                  dest = airports[-1].get("name", "") if len(airports) > 1 else ""
+                                  routes_map[cs] = {
+                                      "codes": codes,
+                                      "orig": airports[0].get("iata") or airports[0].get("icao") if len(airports) > 0 else "",
+                                      "dest": airports[-1].get("iata") or airports[-1].get("icao") if len(airports) > 1 else "",
+                                      "orig_name": orig,
+                                      "dest_name": dest
+                                  }
+              except Exception as e:
+                  print("Routeset warning:", e)
+
+          data["routes"] = routes_map
+          with open("flights.json", "w", encoding="utf-8") as f:
+              json.dump(data, f, ensure_ascii=False)
+          EOF
       - name: Commit if changed
         run: |
           git config user.name "github-actions[bot]"
