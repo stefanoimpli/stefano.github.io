@@ -1,0 +1,27 @@
+name: Update flights.json
+
+on:
+  schedule:
+    - cron: "* * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch TRN traffic
+        run: |
+          curl -fsSL "https://api.adsb.lol/v2/lat/45.2008/lon/7.6496/dist/25" -o flights.json
+      - name: Commit if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add flights.json
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: update flights.json"
+            git push
+          fi
