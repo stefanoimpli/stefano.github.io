@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Fetch TRN traffic
         run: |
-          curl -fsSL "https://api.adsb.lol/v2/lat/45.2008/lon/7.6496/dist/25" -o flights.json
+          curl -fsSL "https://api.adsb.lol/v2/lat/45.2008/lon/7.6496/dist/60" -o flights.json
       - name: Commit if changed
         run: |
           git config user.name "github-actions[bot]"
