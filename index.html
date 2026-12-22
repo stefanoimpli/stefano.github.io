@@ -77,10 +77,6 @@
 
 <script>
 const HOME = { lat: 45.113611, lon: 7.778056, altM: 221, az: 310 };
-const TRN  = { lat: 45.2008, lon: 7.6496 };
-const CACHE_KEY = "trn_spotter_cache_v3";
-const CACHE_TTL_MS = 60 * 1000;
-
 let soundOn = false;
 let includeHighAlt = false;
 let alertedFlights = new Set();
@@ -137,120 +133,60 @@ function setLoading() {
 
 function setError(msg) {
   const badge = document.getElementById("badge");
-  badge.textContent = "ERRORE API";
+  badge.textContent = "ERRORE";
   badge.className = "badge err";
   document.getElementById("submeta").textContent = msg;
 }
 
-async function fetchJsonWithTimeout(url, ms = 3500) {
-  const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), ms);
-  try {
-    const r = await fetch(url, { cache: "no-store", signal: ctrl.signal });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    return await r.json();
-  } finally {
-    clearTimeout(t);
-  }
-}
-
-function normalizeOpenSky(states) {
-  if (!Array.isArray(states)) return [];
-  return states.map(s => ({
-    flight: (s[1] || s[0] || "N/A").trim(),
-    hex: s[0],
-    lat: s[6],
-    lon: s[5],
-    alt_baro: typeof s[7] === "number" ? s[7] / 0.3048 : null,
-    gs: typeof s[9] === "number" ? s[9] * 1.94384 : null,
-    track: s[10],
-    baro_rate: typeof s[11] === "number" ? s[11] * 196.85 : 0,
-    t: ""
-  }));
-}
-
-async function loadFlights(force = false) {
+async function loadFlights() {
   if (isLoading) return;
   isLoading = true;
   setLoading();
 
   const fov = Number(document.getElementById("fovSelect").value);
   const now = Date.now();
-  let raw = null;
 
-  if (!force) {
-    try {
-      const saved = JSON.parse(localStorage.getItem(CACHE_KEY) || "null");
-      if (saved && (now - saved.ts) < CACHE_TTL_MS) raw = saved;
-    } catch {}
+  try {
+    const r = await fetch(`./flights.json?t=${now}`, { cache: "no-store" });
+    if (!r.ok) throw new Error(`HTTP ${r.status} (manca flights.json?)`);
+    const json = await r.json();
+    const rawAc = Array.isArray(json.ac) ? json.ac : [];
+    const ageSec = json.now ? Math.max(0, Math.round(now / 1000 - json.now)) : 0;
+
+    document.getElementById("cacheInfo").textContent = `età dati ~${ageSec}s · tot ${rawAc.length}`;
+
+    const flights = rawAc
+      .filter(ac => typeof ac.lat === "number" && typeof ac.lon === "number" && typeof ac.alt_baro === "number")
+      .filter(ac => includeHighAlt || ac.alt_baro <= 12000)
+      .map(ac => {
+        const distKm = haversineKm(HOME.lat, HOME.lon, ac.lat, ac.lon);
+        const bearing = bearingDeg(HOME.lat, HOME.lon, ac.lat, ac.lon);
+        const altM = ac.alt_baro * 0.3048;
+        const elev = toDeg(Math.atan2(altM - HOME.altM, Math.max(distKm * 1000, 1)));
+        const inCone = angleDiff(bearing, HOME.az) <= fov;
+        const vrate = ac.baro_rate || 0;
+        const cpaSec = estimateCpaSec(ac.lat, ac.lon, ac.gs, ac.track);
+        return {
+          flight: (ac.flight || ac.hex || "N/A").trim(),
+          type: ac.t || "?",
+          distKm: +distKm.toFixed(1),
+          bearing: Math.round(bearing),
+          elev: +elev.toFixed(1),
+          altM: Math.round(altM),
+          inCone,
+          descending: vrate < -150,
+          cpaSec
+        };
+      })
+      .sort((a, b) => (b.inCone - a.inCone) || (b.descending - a.descending) || (a.distKm - b.distKm));
+
+    render(flights, fov, rawAc.length);
+  } catch (e) {
+    setError(e?.message || "Errore lettura flights.json");
+    drawRadar([], fov);
+  } finally {
+    isLoading = false;
   }
-
-  if (!raw) {
-    const adsbUrl = `https://api.adsb.lol/v2/lat/${TRN.lat}/lon/${TRN.lon}/dist/25`;
-    const openskyUrl = "https://opensky-network.org/api/states/all?lamin=44.8&lomin=7.1&lamax=45.6&lomax=8.2";
-    const errors = [];
-    let ac = null;
-    let src = "";
-
-    try {
-      const json = await fetchJsonWithTimeout(adsbUrl, 3500);
-      ac = Array.isArray(json.ac) ? json.ac : [];
-      src = "adsb.lol";
-    } catch (e) {
-      errors.push(`adsb.lol: ${e?.name === "AbortError" ? "timeout" : (e?.message || e)}`);
-    }
-
-    if (ac === null) {
-      try {
-        const json = await fetchJsonWithTimeout(openskyUrl, 4500);
-        ac = normalizeOpenSky(json.states);
-        src = "opensky";
-      } catch (e) {
-        errors.push(`opensky: ${e?.name === "AbortError" ? "timeout" : (e?.message || e)}`);
-      }
-    }
-
-    if (ac === null) {
-      setError(errors.join(" · "));
-      drawRadar([], fov);
-      isLoading = false;
-      return;
-    }
-
-    raw = { ts: now, src, ac };
-    try { localStorage.setItem(CACHE_KEY, JSON.stringify(raw)); } catch {}
-  }
-
-  const ageSec = Math.max(0, Math.round((now - raw.ts) / 1000));
-  document.getElementById("cacheInfo").textContent = `cache ${ageSec}s · ${raw.src || "ok"} · tot ${raw.ac.length}`;
-
-  const flights = raw.ac
-    .filter(ac => typeof ac.lat === "number" && typeof ac.lon === "number" && typeof ac.alt_baro === "number")
-    .filter(ac => includeHighAlt || ac.alt_baro <= 12000)
-    .map(ac => {
-      const distKm = haversineKm(HOME.lat, HOME.lon, ac.lat, ac.lon);
-      const bearing = bearingDeg(HOME.lat, HOME.lon, ac.lat, ac.lon);
-      const altM = ac.alt_baro * 0.3048;
-      const elev = toDeg(Math.atan2(altM - HOME.altM, Math.max(distKm * 1000, 1)));
-      const inCone = angleDiff(bearing, HOME.az) <= fov;
-      const vrate = ac.baro_rate || 0;
-      const cpaSec = estimateCpaSec(ac.lat, ac.lon, ac.gs, ac.track);
-      return {
-        flight: (ac.flight || ac.hex || "N/A").trim(),
-        type: ac.t || "?",
-        distKm: +distKm.toFixed(1),
-        bearing: Math.round(bearing),
-        elev: +elev.toFixed(1),
-        altM: Math.round(altM),
-        inCone,
-        descending: vrate < -150,
-        cpaSec
-      };
-    })
-    .sort((a, b) => (b.inCone - a.inCone) || (b.descending - a.descending) || (a.distKm - b.distKm));
-
-  render(flights, fov, raw.ac.length);
-  isLoading = false;
 }
 
 function fmtEta(sec) {
@@ -329,13 +265,13 @@ function drawRadar(flights, fov) {
   });
 }
 
-document.getElementById("refreshBtn").onclick = () => loadFlights(true);
-document.getElementById("fovSelect").onchange = () => loadFlights(false);
+document.getElementById("refreshBtn").onclick = () => loadFlights();
+document.getElementById("fovSelect").onchange = () => loadFlights();
 document.getElementById("highAltBtn").onclick = (e) => {
   includeHighAlt = !includeHighAlt;
   e.target.textContent = `Alta quota: ${includeHighAlt ? "ON" : "OFF"}`;
   e.target.classList.toggle("active", includeHighAlt);
-  loadFlights(false);
+  loadFlights();
 };
 document.getElementById("soundBtn").onclick = (e) => {
   soundOn = !soundOn;
@@ -345,11 +281,11 @@ document.getElementById("soundBtn").onclick = (e) => {
 };
 
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) loadFlights(false);
+  if (!document.hidden) loadFlights();
 });
 
-loadFlights(false);
-setInterval(() => { if (!document.hidden) loadFlights(false); }, 30000);
+loadFlights();
+setInterval(() => { if (!document.hidden) loadFlights(); }, 30000);
 </script>
 </body>
 </html>
