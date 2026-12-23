@@ -20,19 +20,21 @@
   .badge.wait { background: rgba(255,176,32,.14); color: var(--amber); border-color: rgba(255,176,32,.35); }
   .badge.err { background: rgba(255,92,119,.16); color: var(--err); border-color: rgba(255,92,119,.4); }
   .callsign { font-size: 42px; font-weight: 800; margin-top: 10px; letter-spacing: -0.02em; line-height: 1.05; }
-  .route-main { color: var(--accent); font-size: 14px; font-weight: 600; margin-top: 4px; }
-  .meta { color: var(--muted); font-size: 13px; margin-top: 3px; word-break: break-word; }
+  .route-main { color: var(--accent); font-size: 14px; font-weight: 600; margin-top: 5px; }
+  .landing-box { margin-top: 8px; padding: 9px 12px; border-radius: 12px; background: rgba(0,229,160,.09); border: 1px solid rgba(0,229,160,.35); color: #bdf7e4; font-size: 13px; font-weight: 600; display: none; }
+  .meta { color: var(--muted); font-size: 13px; margin-top: 4px; word-break: break-word; }
   .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 14px; }
   .stat { background: rgba(255,255,255,.03); border: 1px solid var(--border); border-radius: 12px; padding: 10px 6px; text-align: center; min-width: 0; }
   .stat .l { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
   .stat .v { font-size: 16px; font-weight: 700; margin-top: 3px; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .stat .u { font-size: 11px; color: var(--muted); font-weight: 500; margin-left: 2px; }
-  canvas { width: 100%; aspect-ratio: 1 / 1; display: block; }
+  canvas { width: 100%; aspect-ratio: 1 / 1; display: block; touch-action: manipulation; cursor: pointer; }
   .controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
   button, select { background: #151f30; color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; font-size: 13px; }
   button.active { border-color: var(--accent); color: var(--accent); }
-  .row { display: flex; flex-direction: column; gap: 4px; padding: 11px 12px; border-radius: 12px; border: 1px solid var(--border); margin-top: 8px; background: rgba(255,255,255,.02); }
+  .row { display: flex; flex-direction: column; gap: 4px; padding: 11px 12px; border-radius: 12px; border: 1px solid var(--border); margin-top: 8px; background: rgba(255,255,255,.02); cursor: pointer; }
   .row.cone { border-color: rgba(0,229,160,.55); background: rgba(0,229,160,.06); }
+  .row.selected { outline: 2px solid #ffffff; border-color: #ffffff; }
   .row-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
   .row-title { min-width: 0; }
   .row-meta { text-align: right; flex-shrink: 0; }
@@ -49,6 +51,7 @@
     </div>
     <div class="callsign" id="callsign">---</div>
     <div class="route-main" id="mainRoute"></div>
+    <div class="landing-box" id="landingBox"></div>
     <div class="meta" id="submeta">San Mauro · 310° NO · 221 m</div>
     <div class="stats">
       <div class="stat"><div class="l">CPA / ETA</div><div class="v" id="eta">--</div></div>
@@ -58,6 +61,7 @@
     </div>
     <div class="controls">
       <button id="refreshBtn">Aggiorna ora</button>
+      <button id="autoBtn" class="active">Auto: ON</button>
       <button id="soundBtn">Alert audio: OFF</button>
       <button id="highAltBtn">Alta quota: OFF</button>
       <label class="muted">Cono:
@@ -73,7 +77,7 @@
   <div class="card">
     <div class="top" style="margin-bottom:8px;">
       <strong>Radar Balcone (TRN / LIMF)</strong>
-      <span class="muted">Scala 110 km · Verde = cono</span>
+      <span class="muted" id="radarHint">Tocca un volo per selezionarlo</span>
     </div>
     <canvas id="radar" width="640" height="640"></canvas>
   </div>
@@ -85,29 +89,30 @@
 
 <script>
 const HOME = { lat: 45.113611, lon: 7.778056, altM: 221, az: 310 };
+const TRN  = { lat: 45.2008, lon: 7.6496 };
 const RADAR_MAX_KM = 110;
+
 const AIRLINES = {
-  EJU: "easyJet Europe",
-  EZY: "easyJet",
-  RYR: "Ryanair",
-  WMT: "Wizz Air Malta",
-  WZZ: "Wizz Air",
-  BAW: "British Airways",
-  SAS: "SAS",
-  AUA: "Austrian Airlines",
-  IBE: "Iberia",
-  THY: "Turkish Airlines",
-  AFR: "Air France",
-  DLH: "Lufthansa",
-  KLM: "KLM",
-  VOE: "Volotea",
-  BCS: "ASL Airlines Belgium"
+  EJU: "easyJet Europe", EZY: "easyJet", RYR: "Ryanair", WMT: "Wizz Air Malta",
+  WZZ: "Wizz Air", BAW: "British Airways", SAS: "SAS", AUA: "Austrian Airlines",
+  IBE: "Iberia", THY: "Turkish Airlines", AFR: "Air France", DLH: "Lufthansa",
+  KLM: "KLM", VOE: "Volotea", BCS: "ASL Airlines Belgium", EFW: "Eurowings Europe",
+  TVF: "Transavia France", SWR: "Swiss", ITY: "ITA Airways", FIN: "Finnair", OMA: "Oman Air"
 };
 
 let soundOn = false;
 let includeHighAlt = false;
+let autoSelect = true;
+let selectedFlightId = null;
 let alertedFlights = new Set();
 let isLoading = false;
+
+let lastFlights = [];
+let lastFov = 45;
+let lastTotalRaw = 0;
+let lastIsStale = false;
+let radarHitboxes = [];
+let routeCache = new Map();
 
 const toRad = d => d * Math.PI / 180;
 const toDeg = r => r * 180 / Math.PI;
@@ -139,6 +144,32 @@ function estimateCpaSec(lat, lon, gsKts, trackDeg) {
   const closingSpeed = speedKms * Math.cos(delta);
   if (closingSpeed <= 0.01) return null;
   return Math.max(0, Math.round((distKm * Math.cos(delta)) / speedKms));
+}
+
+function estimateTrnLanding(f) {
+  const distTrnKm = haversineKm(f.lat, f.lon, TRN.lat, TRN.lon);
+  const brgToTrn = bearingDeg(f.lat, f.lon, TRN.lat, TRN.lon);
+  const headingDiff = f.track != null ? angleDiff(f.track, brgToTrn) : 180;
+  const destIsTrn = ["TRN", "LIMF"].includes((f.dest || "").toUpperCase());
+
+  const looksInbound = destIsTrn || (distTrnKm < 55 && headingDiff < 35 && (f.descending || f.altFt < 12000));
+  if (!looksInbound) return null;
+
+  if (distTrnKm < 2.5 && f.altFt < 800) {
+    return { text: "In atterraggio / finale cortissimo su Caselle (LIMF)", etaSec: 0 };
+  }
+  if (!f.gs || f.gs < 40) {
+    return { text: `Avvicinamento a Caselle (LIMF) · ${distTrnKm.toFixed(1)} km`, etaSec: null };
+  }
+
+  const speedKms = (f.gs * 1.852) / 3600;
+  const etaSec = Math.max(0, Math.round(distTrnKm / speedKms));
+  const etaDate = new Date(Date.now() + etaSec * 1000);
+  const hhmm = etaDate.toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
+  return {
+    text: `Atterraggio TRN previsto tra ~${fmtEta(etaSec)} (ore ${hhmm})`,
+    etaSec
+  };
 }
 
 function guessAirline(callsign) {
@@ -176,6 +207,56 @@ function formatAge(sec) {
   return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m ${s}s`;
 }
 
+function fmtEta(sec) {
+  if (sec == null) return "--";
+  if (sec < 15) return "ORA";
+  const m = Math.floor(sec / 60), s = sec % 60;
+  return m ? `${m}m ${s}s` : `${s}s`;
+}
+
+async function enrichRoutesFallback(flights) {
+  const missing = flights.filter(f => !f.routeDetail && f.flight && f.flight !== "N/A").slice(0, 20);
+  if (!missing.length) return;
+
+  const toQuery = missing.filter(f => !routeCache.has(f.flight));
+  if (toQuery.length) {
+    try {
+      const r = await fetch("https://api.adsb.lol/api/0/routeset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          planes: toQuery.map(f => ({ callsign: f.flight, lat: f.lat, lng: f.lon }))
+        })
+      });
+      if (r.ok) {
+        const data = await r.json();
+        if (Array.isArray(data)) {
+          data.forEach(item => {
+            const cs = (item.callsign || "").trim();
+            if (!cs) return;
+            const ap = item._airports || [];
+            const orig = ap[0]?.iata || ap[0]?.icao || "";
+            const dest = ap[ap.length - 1]?.iata || ap[ap.length - 1]?.icao || "";
+            const origName = ap[0]?.name || orig;
+            const destName = ap[ap.length - 1]?.name || dest;
+            const detail = (orig || dest) ? `${origName || "?"} → ${destName || "?"}` : (item.airport_codes || "");
+            routeCache.set(cs, { detail, orig, dest });
+          });
+        }
+      }
+    } catch {}
+  }
+
+  flights.forEach(f => {
+    const cached = routeCache.get(f.flight);
+    if (cached && cached.detail) {
+      f.routeDetail = cached.detail;
+      f.orig = cached.orig || f.orig;
+      f.dest = cached.dest || f.dest;
+    }
+  });
+}
+
 async function loadFlights() {
   if (isLoading) return;
   isLoading = true;
@@ -211,13 +292,20 @@ async function loadFlights() {
         const vrate = ac.baro_rate || 0;
         const cpaSec = estimateCpaSec(ac.lat, ac.lon, ac.gs, ac.track);
         const rt = routes[flight];
-        const routeDetail = rt && (rt.orig_name || rt.dest_name || rt.orig || rt.dest)
-          ? `${rt.orig_name || rt.orig || "?"} → ${rt.dest_name || rt.dest || "?"}`
-          : (rt && rt.codes ? rt.codes : "");
-        const airline = guessAirline(flight);
+        const orig = rt?.orig || "";
+        const dest = rt?.dest || "";
+        const routeDetail = rt && (rt.orig_name || rt.dest_name || orig || dest)
+          ? `${rt.orig_name || orig || "?"} → ${rt.dest_name || dest || "?"}`
+          : (rt?.codes || "");
 
         return {
+          id: ac.hex || flight,
           flight,
+          lat: ac.lat,
+          lon: ac.lon,
+          gs: ac.gs || 0,
+          track: ac.track ?? null,
+          altFt: ac.alt_baro,
           type: ac.t || "?",
           distKm: +distKm.toFixed(1),
           bearing: Math.round(bearing),
@@ -226,13 +314,22 @@ async function loadFlights() {
           inCone,
           descending: vrate < -150,
           cpaSec,
+          orig,
+          dest,
           routeDetail,
-          airline
+          airline: guessAirline(flight)
         };
       })
       .sort((a, b) => (b.inCone - a.inCone) || (b.descending - a.descending) || (a.distKm - b.distKm));
 
-    render(flights, fov, rawAc.length, isStale);
+    await enrichRoutesFallback(flights);
+
+    lastFlights = flights;
+    lastFov = fov;
+    lastTotalRaw = rawAc.length;
+    lastIsStale = isStale;
+
+    render();
   } catch (e) {
     setError(e?.message || "Errore lettura flights.json");
     drawRadar([], fov);
@@ -241,39 +338,63 @@ async function loadFlights() {
   }
 }
 
-function fmtEta(sec) {
-  if (sec == null) return "--";
-  if (sec < 10) return "ORA";
-  const m = Math.floor(sec / 60), s = sec % 60;
-  return m ? `${m}m ${s}s` : `${s}s`;
+function selectFlight(id) {
+  autoSelect = false;
+  selectedFlightId = id;
+  const btn = document.getElementById("autoBtn");
+  btn.textContent = "Auto: OFF";
+  btn.classList.remove("active");
+  render();
 }
 
-function render(flights, fov, totalRaw, isStale) {
-  const top = flights[0];
+function render() {
+  const flights = lastFlights;
+  const fov = lastFov;
+  const totalRaw = lastTotalRaw;
+  const isStale = lastIsStale;
+
+  const chosen = (!autoSelect && selectedFlightId)
+    ? (flights.find(f => f.id === selectedFlightId || f.flight === selectedFlightId) || flights[0])
+    : flights[0];
+
+  if (chosen) selectedFlightId = chosen.id;
+
   const badge = document.getElementById("badge");
+  const landingBox = document.getElementById("landingBox");
   document.getElementById("listTitle").textContent = `Voli filtrati: ${flights.length} / ${totalRaw} in area`;
 
-  if (top) {
-    document.getElementById("callsign").textContent = top.flight;
-    document.getElementById("mainRoute").textContent = top.routeDetail
-      ? `✈ ${top.routeDetail}`
-      : (top.airline ? `✈ ${top.airline}` : "");
-    document.getElementById("submeta").textContent =
-      `${top.type} · ${top.bearing}° · ${top.inCone ? "Nel cono del balcone" : "Fuori cono"}${isStale ? " · dato non recente" : ""}`;
-    document.getElementById("eta").textContent = fmtEta(top.cpaSec);
-    document.getElementById("dist").innerHTML = `${top.distKm}<span class="u">km</span>`;
-    document.getElementById("elev").textContent = `${top.elev}°`;
-    document.getElementById("alt").innerHTML = `${top.altM}<span class="u">m</span>`;
-    badge.textContent = isStale ? "DATO VECCHIO" : (top.inCone ? "GUARDA FUORI" : "IN AREA");
-    badge.className = isStale ? "badge wait" : (top.inCone ? "badge" : "badge wait");
+  if (chosen) {
+    document.getElementById("callsign").textContent = chosen.flight;
+    document.getElementById("mainRoute").textContent = chosen.routeDetail
+      ? `✈ ${chosen.routeDetail}`
+      : (chosen.airline ? `✈ ${chosen.airline} · rotta non disponibile` : "Rotta non disponibile");
 
-    if (!isStale && top.inCone && !alertedFlights.has(top.flight)) {
-      alertedFlights.add(top.flight);
+    const landing = estimateTrnLanding(chosen);
+    if (landing) {
+      landingBox.style.display = "block";
+      landingBox.textContent = `🛬 ${landing.text}`;
+    } else {
+      landingBox.style.display = "none";
+      landingBox.textContent = "";
+    }
+
+    document.getElementById("submeta").textContent =
+      `${chosen.type} · ${chosen.bearing}° · ${chosen.inCone ? "Nel cono del balcone" : "Fuori cono"}${!autoSelect ? " · selezionato" : ""}${isStale ? " · dato non recente" : ""}`;
+    document.getElementById("eta").textContent = fmtEta(chosen.cpaSec);
+    document.getElementById("dist").innerHTML = `${chosen.distKm}<span class="u">km</span>`;
+    document.getElementById("elev").textContent = `${chosen.elev}°`;
+    document.getElementById("alt").innerHTML = `${chosen.altM}<span class="u">m</span>`;
+    badge.textContent = isStale ? "DATO VECCHIO" : (chosen.inCone ? "GUARDA FUORI" : "IN AREA");
+    badge.className = isStale ? "badge wait" : (chosen.inCone ? "badge" : "badge wait");
+
+    if (!isStale && chosen.inCone && !alertedFlights.has(chosen.flight)) {
+      alertedFlights.add(chosen.flight);
       beep();
     }
   } else {
     document.getElementById("callsign").textContent = "---";
     document.getElementById("mainRoute").textContent = "";
+    landingBox.style.display = "none";
     document.getElementById("submeta").textContent = totalRaw > 0
       ? `Nessun volo sotto 12.000 ft (${totalRaw} in quota). Tocca "Alta quota: ON".`
       : "Nessun traffico rilevato nel raggio attuale.";
@@ -281,28 +402,37 @@ function render(flights, fov, totalRaw, isStale) {
     badge.className = "badge wait";
   }
 
-  document.getElementById("list").innerHTML = flights.slice(0, 12).map(f => {
+  const listEl = document.getElementById("list");
+  listEl.innerHTML = flights.slice(0, 14).map(f => {
     const infoLine = f.routeDetail
       ? `✈ ${f.routeDetail}`
       : (f.airline ? `✈ ${f.airline} · rotta non disponibile` : "Rotta non disponibile");
+    const lnd = estimateTrnLanding(f);
+    const lndTag = lnd ? ` · 🛬 ${fmtEta(lnd.etaSec)}` : "";
+    const isSel = chosen && f.id === chosen.id;
     return `
-      <div class="row ${f.inCone ? "cone" : ""}">
+      <div class="row ${f.inCone ? "cone" : ""} ${isSel ? "selected" : ""}" data-id="${f.id}">
         <div class="row-top">
           <div class="row-title"><strong>${f.flight}</strong> <span class="muted">(${f.type})</span></div>
-          <div class="row-meta muted">${fmtEta(f.cpaSec)} · ${f.distKm} km · ${f.bearing}° · ${f.elev}°</div>
+          <div class="row-meta muted">${fmtEta(f.cpaSec)} · ${f.distKm} km · ${f.bearing}° · ${f.elev}°${lndTag}</div>
         </div>
         <div class="row-route">${infoLine}</div>
       </div>
     `;
   }).join("") || `<div class="muted" style="margin-top:8px;">Lista vuota.</div>`;
 
-  drawRadar(flights, fov);
+  listEl.querySelectorAll(".row[data-id]").forEach(row => {
+    row.onclick = () => selectFlight(row.dataset.id);
+  });
+
+  drawRadar(flights, fov, chosen?.id);
 }
 
-function drawRadar(flights, fov) {
+function drawRadar(flights, fov, activeId) {
   const c = document.getElementById("radar"), ctx = c.getContext("2d");
   const cx = c.width / 2, cy = c.height / 2, R = 240;
   ctx.clearRect(0, 0, c.width, c.height);
+  radarHitboxes = [];
 
   [1/3, 2/3, 1].forEach((f) => {
     const km = Math.round(RADAR_MAX_KM * f);
@@ -324,7 +454,6 @@ function drawRadar(flights, fov) {
   const placedLeft = [];
   const placedRight = [];
   const minGap = 15;
-
   const sorted = [...flights].sort((a, b) => a.distKm - b.distKm).slice(0, 26);
 
   sorted.forEach(f => {
@@ -332,14 +461,20 @@ function drawRadar(flights, fov) {
     const rad = toRad(f.bearing - 90);
     const x = cx + Math.cos(rad) * d;
     const y = cy + Math.sin(rad) * d;
+    const isSel = f.id === activeId;
+
+    if (isSel) {
+      ctx.beginPath(); ctx.arc(x, y, 13, 0, Math.PI * 2);
+      ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 2.5; ctx.stroke();
+    }
 
     ctx.beginPath(); ctx.arc(x, y, f.inCone ? 6.5 : 4.5, 0, Math.PI * 2);
-    ctx.fillStyle = f.inCone ? "#00e5a0" : "#ffb020"; ctx.fill();
+    ctx.fillStyle = isSel ? "#ffffff" : (f.inCone ? "#00e5a0" : "#ffb020");
+    ctx.fill();
 
     const isRight = x >= cx;
     const bucket = isRight ? placedRight : placedLeft;
     let labelY = y + 4;
-
     for (let iter = 0; iter < 6; iter++) {
       const hit = bucket.find(py => Math.abs(py - labelY) < minGap);
       if (!hit) break;
@@ -348,8 +483,8 @@ function drawRadar(flights, fov) {
     labelY = Math.min(c.height - 14, Math.max(16, labelY));
     bucket.push(labelY);
 
-    ctx.fillStyle = f.inCone ? "#e6eef8" : "#c6d4e6";
-    ctx.font = f.inCone ? "bold 12px sans-serif" : "11px sans-serif";
+    ctx.fillStyle = isSel ? "#ffffff" : (f.inCone ? "#e6eef8" : "#c6d4e6");
+    ctx.font = (f.inCone || isSel) ? "bold 12px sans-serif" : "11px sans-serif";
     if (isRight) {
       ctx.textAlign = "left";
       ctx.fillText(f.flight, Math.min(c.width - 78, x + 9), labelY);
@@ -357,10 +492,34 @@ function drawRadar(flights, fov) {
       ctx.textAlign = "right";
       ctx.fillText(f.flight, Math.max(78, x - 9), labelY);
     }
+
+    radarHitboxes.push({ id: f.id, x, y, r: 24 });
   });
 }
 
+document.getElementById("radar").addEventListener("click", (ev) => {
+  const c = ev.currentTarget;
+  const rect = c.getBoundingClientRect();
+  const px = (ev.clientX - rect.left) * (c.width / rect.width);
+  const py = (ev.clientY - rect.top) * (c.height / rect.height);
+
+  let best = null, bestDist = Infinity;
+  for (const hb of radarHitboxes) {
+    const dist = Math.hypot(px - hb.x, py - hb.y);
+    if (dist <= hb.r && dist < bestDist) {
+      best = hb; bestDist = dist;
+    }
+  }
+  if (best) selectFlight(best.id);
+});
+
 document.getElementById("refreshBtn").onclick = () => loadFlights();
+document.getElementById("autoBtn").onclick = (e) => {
+  autoSelect = !autoSelect;
+  e.target.textContent = `Auto: ${autoSelect ? "ON" : "OFF"}`;
+  e.target.classList.toggle("active", autoSelect);
+  render();
+};
 document.getElementById("fovSelect").onchange = () => loadFlights();
 document.getElementById("highAltBtn").onclick = (e) => {
   includeHighAlt = !includeHighAlt;
