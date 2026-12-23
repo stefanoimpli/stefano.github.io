@@ -23,7 +23,7 @@
   .route-main { color: var(--accent); font-size: 14px; font-weight: 600; margin-top: 4px; }
   .meta { color: var(--muted); font-size: 13px; margin-top: 3px; word-break: break-word; }
   .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 14px; }
-  .stat { background: rgba(255,255,255,.03); border: 1px solid var(--border); border-radius: 12px; padding: 10px 8px; text-align: center; }
+  .stat { background: rgba(255,255,255,.03); border: 1px solid var(--border); border-radius: 12px; padding: 10px 6px; text-align: center; min-width: 0; }
   .stat .l { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
   .stat .v { font-size: 16px; font-weight: 700; margin-top: 3px; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .stat .u { font-size: 11px; color: var(--muted); font-weight: 500; margin-left: 2px; }
@@ -33,9 +33,12 @@
   button.active { border-color: var(--accent); color: var(--accent); }
   .row { display: flex; flex-direction: column; gap: 4px; padding: 11px 12px; border-radius: 12px; border: 1px solid var(--border); margin-top: 8px; background: rgba(255,255,255,.02); }
   .row.cone { border-color: rgba(0,229,160,.55); background: rgba(0,229,160,.06); }
-  .row-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .row-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+  .row-title { min-width: 0; }
+  .row-meta { text-align: right; flex-shrink: 0; }
   .row-route { font-size: 12px; color: #b9c9de; }
   .muted { color: var(--muted); font-size: 12px; }
+  .stale { color: var(--amber); font-weight: 600; }
 </style>
 </head>
 <body>
@@ -70,9 +73,9 @@
   <div class="card">
     <div class="top" style="margin-bottom:8px;">
       <strong>Radar Balcone (TRN / LIMF)</strong>
-      <span class="muted">Verde = nel cono</span>
+      <span class="muted">Scala 110 km · Verde = cono</span>
     </div>
-    <canvas id="radar" width="600" height="600"></canvas>
+    <canvas id="radar" width="640" height="640"></canvas>
   </div>
 
   <div class="card">
@@ -82,6 +85,25 @@
 
 <script>
 const HOME = { lat: 45.113611, lon: 7.778056, altM: 221, az: 310 };
+const RADAR_MAX_KM = 110;
+const AIRLINES = {
+  EJU: "easyJet Europe",
+  EZY: "easyJet",
+  RYR: "Ryanair",
+  WMT: "Wizz Air Malta",
+  WZZ: "Wizz Air",
+  BAW: "British Airways",
+  SAS: "SAS",
+  AUA: "Austrian Airlines",
+  IBE: "Iberia",
+  THY: "Turkish Airlines",
+  AFR: "Air France",
+  DLH: "Lufthansa",
+  KLM: "KLM",
+  VOE: "Volotea",
+  BCS: "ASL Airlines Belgium"
+};
+
 let soundOn = false;
 let includeHighAlt = false;
 let alertedFlights = new Set();
@@ -119,6 +141,11 @@ function estimateCpaSec(lat, lon, gsKts, trackDeg) {
   return Math.max(0, Math.round((distKm * Math.cos(delta)) / speedKms));
 }
 
+function guessAirline(callsign) {
+  const prefix = (callsign || "").slice(0, 3).toUpperCase();
+  return AIRLINES[prefix] || "";
+}
+
 function beep() {
   if (!soundOn) return;
   try {
@@ -146,7 +173,7 @@ function setError(msg) {
 function formatAge(sec) {
   if (sec < 60) return `${sec}s`;
   const m = Math.floor(sec / 60), s = sec % 60;
-  return `${m}m ${s}s`;
+  return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m ${s}s`;
 }
 
 async function loadFlights() {
@@ -158,172 +185,4 @@ async function loadFlights() {
   const now = Date.now();
 
   try {
-    const r = await fetch(`./flights.json?t=${now}`, { cache: "no-store" });
-    if (!r.ok) throw new Error(`HTTP ${r.status} (manca flights.json?)`);
-    const json = await r.json();
-    const rawAc = Array.isArray(json.ac) ? json.ac : [];
-    const routes = json.routes || {};
-
-    // Fix timestamp in millisecondi vs secondi
-    const tsSec = json.now ? (json.now > 1e12 ? json.now / 1000 : json.now) : now / 1000;
-    const ageSec = Math.max(0, Math.round(now / 1000 - tsSec));
-    document.getElementById("cacheInfo").textContent = `dati ~${formatAge(ageSec)} fa · tot ${rawAc.length}`;
-
-    const flights = rawAc
-      .filter(ac => typeof ac.lat === "number" && typeof ac.lon === "number" && typeof ac.alt_baro === "number")
-      .filter(ac => includeHighAlt || ac.alt_baro <= 12000)
-      .map(ac => {
-        const flight = (ac.flight || ac.hex || "N/A").trim();
-        const distKm = haversineKm(HOME.lat, HOME.lon, ac.lat, ac.lon);
-        const bearing = bearingDeg(HOME.lat, HOME.lon, ac.lat, ac.lon);
-        const altM = ac.alt_baro * 0.3048;
-        const elev = toDeg(Math.atan2(altM - HOME.altM, Math.max(distKm * 1000, 1)));
-        const inCone = angleDiff(bearing, HOME.az) <= fov;
-        const vrate = ac.baro_rate || 0;
-        const cpaSec = estimateCpaSec(ac.lat, ac.lon, ac.gs, ac.track);
-        const rt = routes[flight];
-        const routeText = rt
-          ? (rt.orig && rt.dest ? `${rt.orig} → ${rt.dest}` : rt.codes)
-          : "";
-        const routeDetail = rt && (rt.orig_name || rt.dest_name)
-          ? `${rt.orig_name || rt.orig} → ${rt.dest_name || rt.dest}`
-          : routeText;
-
-        return {
-          flight,
-          type: ac.t || "?",
-          distKm: +distKm.toFixed(1),
-          bearing: Math.round(bearing),
-          elev: +elev.toFixed(1),
-          altM: Math.round(altM),
-          inCone,
-          descending: vrate < -150,
-          cpaSec,
-          routeText,
-          routeDetail
-        };
-      })
-      .sort((a, b) => (b.inCone - a.inCone) || (b.descending - a.descending) || (a.distKm - b.distKm));
-
-    render(flights, fov, rawAc.length);
-  } catch (e) {
-    setError(e?.message || "Errore lettura flights.json");
-    drawRadar([], fov);
-  } finally {
-    isLoading = false;
-  }
-}
-
-function fmtEta(sec) {
-  if (sec == null) return "--";
-  if (sec < 10) return "ORA";
-  const m = Math.floor(sec / 60), s = sec % 60;
-  return m ? `${m}m ${s}s` : `${s}s`;
-}
-
-function render(flights, fov, totalRaw) {
-  const top = flights[0];
-  const badge = document.getElementById("badge");
-  document.getElementById("listTitle").textContent = `Voli filtrati: ${flights.length} / ${totalRaw} in area`;
-
-  if (top) {
-    document.getElementById("callsign").textContent = top.flight;
-    document.getElementById("mainRoute").textContent = top.routeDetail ? `✈ ${top.routeDetail}` : "";
-    document.getElementById("submeta").textContent = `${top.type} · ${top.bearing}° · ${top.inCone ? "Nel cono del balcone" : "Fuori cono"}`;
-    document.getElementById("eta").textContent = fmtEta(top.cpaSec);
-    document.getElementById("dist").innerHTML = `${top.distKm}<span class="u">km</span>`;
-    document.getElementById("elev").textContent = `${top.elev}°`;
-    document.getElementById("alt").innerHTML = `${top.altM}<span class="u">m</span>`;
-    badge.textContent = top.inCone ? "GUARDA FUORI" : "IN AREA";
-    badge.className = top.inCone ? "badge" : "badge wait";
-
-    if (top.inCone && !alertedFlights.has(top.flight)) {
-      alertedFlights.add(top.flight);
-      beep();
-    }
-  } else {
-    document.getElementById("callsign").textContent = "---";
-    document.getElementById("mainRoute").textContent = "";
-    document.getElementById("submeta").textContent = totalRaw > 0
-      ? `Nessun volo sotto 12.000 ft (${totalRaw} in quota). Tocca "Alta quota: ON".`
-      : "Nessun traffico rilevato nel raggio attuale.";
-    badge.textContent = "NESSUN VOLO";
-    badge.className = "badge wait";
-  }
-
-  document.getElementById("list").innerHTML = flights.slice(0, 10).map(f => `
-    <div class="row ${f.inCone ? "cone" : ""}">
-      <div class="row-top">
-        <div><strong>${f.flight}</strong> <span class="muted">(${f.type})</span></div>
-        <div class="muted">${fmtEta(f.cpaSec)} · ${f.distKm} km · ${f.bearing}° · ${f.elev}°</div>
-      </div>
-      ${f.routeDetail ? `<div class="row-route">✈ ${f.routeDetail}</div>` : `<div class="row-route muted">Rotta non disponibile</div>`}
-    </div>
-  `).join("") || `<div class="muted" style="margin-top:8px;">Lista vuota.</div>`;
-
-  drawRadar(flights, fov);
-}
-
-function drawRadar(flights, fov) {
-  const c = document.getElementById("radar"), ctx = c.getContext("2d");
-  const cx = c.width / 2, cy = c.height / 2, R = 230;
-  ctx.clearRect(0, 0, c.width, c.height);
-
-  [1/3, 2/3, 1].forEach((f, i) => {
-    ctx.beginPath(); ctx.arc(cx, cy, R * f, 0, Math.PI * 2);
-    ctx.strokeStyle = "rgba(122,140,165,.22)"; ctx.stroke();
-    ctx.fillStyle = "#6c7f99"; ctx.font = "13px sans-serif";
-    ctx.textAlign = "left";
-    ctx.fillText(`${(i + 1) * 10} km`, cx + 6, cy - R * f + 15);
-  });
-
-  const a1 = toRad(HOME.az - fov - 90), a2 = toRad(HOME.az + fov - 90);
-  ctx.beginPath(); ctx.moveTo(cx, cy); ctx.arc(cx, cy, R, a1, a2); ctx.closePath();
-  ctx.fillStyle = "rgba(0,229,160,.11)"; ctx.fill();
-  ctx.strokeStyle = "rgba(0,229,160,.55)"; ctx.lineWidth = 2; ctx.stroke();
-
-  ctx.beginPath(); ctx.arc(cx, cy, 5, 0, Math.PI * 2);
-  ctx.fillStyle = "#00e5a0"; ctx.fill();
-
-  flights.forEach(f => {
-    const d = Math.min(f.distKm, 30) / 30 * R;
-    const rad = toRad(f.bearing - 90);
-    const x = cx + Math.cos(rad) * d, y = cy + Math.sin(rad) * d;
-    ctx.beginPath(); ctx.arc(x, y, f.inCone ? 7 : 5, 0, Math.PI * 2);
-    ctx.fillStyle = f.inCone ? "#00e5a0" : "#ffb020"; ctx.fill();
-
-    ctx.fillStyle = "#e6eef8"; ctx.font = "bold 13px sans-serif";
-    if (x > cx + 60) {
-      ctx.textAlign = "right";
-      ctx.fillText(f.flight, x - 10, y + 4);
-    } else {
-      ctx.textAlign = "left";
-      ctx.fillText(f.flight, x + 10, y + 4);
-    }
-  });
-}
-
-document.getElementById("refreshBtn").onclick = () => loadFlights();
-document.getElementById("fovSelect").onchange = () => loadFlights();
-document.getElementById("highAltBtn").onclick = (e) => {
-  includeHighAlt = !includeHighAlt;
-  e.target.textContent = `Alta quota: ${includeHighAlt ? "ON" : "OFF"}`;
-  e.target.classList.toggle("active", includeHighAlt);
-  loadFlights();
-};
-document.getElementById("soundBtn").onclick = (e) => {
-  soundOn = !soundOn;
-  e.target.textContent = `Alert audio: ${soundOn ? "ON" : "OFF"}`;
-  e.target.classList.toggle("active", soundOn);
-  if (soundOn) beep();
-};
-
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) loadFlights();
-});
-
-loadFlights();
-setInterval(() => { if (!document.hidden) loadFlights(); }, 30000);
-</script>
-</body>
-</html>
+    const r = await fetch(`./flights.json?t=${now}`, { cache: "no
